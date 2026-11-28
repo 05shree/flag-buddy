@@ -88,6 +88,78 @@ def experiment(args):
                   f"http://localhost:8000/project/{project['id']}/environment/{env['api_key']}/experiments/{exp['id']}")
 
 
+def results(args):
+    fs = FlagsmithAdmin()
+    project = pick(fs.projects(), args.project, "project")
+    env = pick(fs.environments(project["id"]), args.env, "env")
+    flag = fs.find_flag(project["id"], env["id"], args.flag)
+    exp = fs.experiment_for_flag(env["api_key"], flag["id"])
+    if not exp:
+        raise SystemExit(f"❌ No experiment found for '{args.flag}'.")
+    res = fs.results(env["api_key"], exp["id"])
+    console.print(f"📊 [bold]{exp['name']}[/] ({exp.get('status')})")
+    payload = (res or {}).get("payload") or {}
+    metrics = payload.get("metrics") or []
+    if not metrics:
+        console.print("⏳ No results computed yet. Wait a minute and run this again.")
+        return
+    metric = metrics[0]
+    for name, s in (metric.get("variants") or {}).items():
+        rate = s["sum"] / s["n"] * 100 if s.get("n") else 0
+        console.print(f"   {name:8} {s.get('n', 0)} visitors, {int(s.get('sum', 0))} conversions ({rate:.1f}%)")
+    enough = all(s.get("n", 0) >= 50 and s.get("sum", 0) >= 5 for s in (metric.get("variants") or {}).values())
+    for name, inf in (metric.get("inference") or {}).items():
+        if not inf or not enough:
+            console.print("⏳ Not enough data yet: needs ≥50 visitors and ≥5 conversions per version.")
+            continue
+        chance, lift = inf["chance_to_win"], inf["lift"]
+        console.print(f"   '{name}' vs control: {chance:.0%} chance it's better, {lift:+.0%} "
+                      f"(likely between {inf['ci_low']:+.0%} and {inf['ci_high']:+.0%})")
+        if chance >= 0.95:
+            console.print(f"[bold green]🏆 '{name}' wins.[/] Next: flagbuddy cleanup <file> --flag {args.flag} --keep {name}")
+        elif chance <= 0.05:
+            console.print(f"[bold green]🏆 control wins.[/] Next: flagbuddy cleanup <file> --flag {args.flag} --keep control")
+        else:
+            console.print("🤔 No clear winner yet. Keep the experiment running.")
+
+
+CLEANUP_INSTRUCTIONS = """Remove the Flagsmith A/B test for the flag "{flag}" from this file.
+- Keep ONLY the behaviour for the version "{keep}" ("control" means the original behaviour before the test).
+- Remove the get_experiment_flag("{flag}", ...) call, the if/else around it, and the code for the losing version.
+- Remove track_event calls, visitor-id/cookie code, the Flagsmith client and its imports ONLY if nothing else in the
+  file still needs them (for example other flags).
+- Keep everything else exactly as it is.
+- Finally, remove imports, variables and constants that are no longer used (including the losing version's code)."""
+
+
+def cleanup(args):
+    fs = FlagsmithAdmin()
+    project = pick(fs.projects(), args.project, "project")
+    env = pick(fs.environments(project["id"]), args.env, "env")
+    flag = fs.find_flag(project["id"], env["id"], args.flag)
+
+    console.print(f"🧹 Asking the AI to remove the '{args.flag}' test and keep '{args.keep}'...\n")
+    new_code = rewrite_code(CLEANUP_INSTRUCTIONS.format(flag=args.flag, keep=args.keep), Path(args.file).read_text())
+    apply_if_approved(args.file, new_code)
+
+    # SAFETY: never delete a flag that the code still uses (that crashes the app)
+    still_used = checks.flags_used_in_code(Path(args.file).parent).get(args.flag)
+    if still_used:
+        console.print(f"[bold red]🛑 '{args.flag}' is still used in the code, so I won't delete it:[/]")
+        for place in still_used:
+            console.print(f"   📍 {place}")
+        return
+    if not confirm(f"\n✅ '{args.flag}' is no longer used in the code. End the experiment and delete the flag?"):
+        console.print("[yellow]Flag kept in Flagsmith.[/]")
+        return
+    exp = fs.experiment_for_flag(env["api_key"], flag["id"])
+    if exp and exp.get("status") != "completed":
+        fs.complete_experiment(env["api_key"], exp["id"])
+        console.print("🏁 Experiment completed.")
+    fs.delete_flag(project["id"], flag["id"])
+    console.print(f"[bold green]🗑️  Flag '{args.flag}' deleted. All clean![/]")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="flagbuddy", description="Your helper for Flagsmith flags and A/B tests.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -105,8 +177,24 @@ def main():
     e.add_argument("--project", help="Flagsmith project name")
     e.add_argument("--env", default="Development", help="environment name (default: Development)")
 
+    r = sub.add_parser("results", help="Explain an experiment's results in plain English")
+    r.add_argument("--flag", required=True, help="the experiment's flag name")
+    r.add_argument("--project", help="Flagsmith project name")
+    r.add_argument("--env", default="Development", help="environment name (default: Development)")
+
+    c = sub.add_parser("cleanup", help="Keep the winner, remove the test code, then delete the flag safely")
+    c.add_argument("file", help="the Python file with the experiment")
+    c.add_argument("--flag", required=True, help="the experiment's flag name")
+    c.add_argument("--keep", required=True, help="the version to keep: e.g. new, or control")
+    c.add_argument("--project", help="Flagsmith project name")
+    c.add_argument("--env", default="Development", help="environment name (default: Development)")
+
     args = parser.parse_args()
     if args.command == "doctor":
         doctor(args)
     elif args.command == "experiment":
         experiment(args)
+    elif args.command == "results":
+        results(args)
+    elif args.command == "cleanup":
+        cleanup(args)

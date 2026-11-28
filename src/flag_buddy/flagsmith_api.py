@@ -69,3 +69,34 @@ class FlagsmithAdmin:
                     {"multivariate_feature_option": option["id"], "percentage_allocation": 50}]}})
         self.post(f"/environments/{env_key}/experiments/{experiment['id']}/start/", {})
         return experiment
+
+    # --- results & cleanup ---
+    def experiment_for_flag(self, env_key, flag_id):
+        for exp in self.get(f"/environments/{env_key}/experiments/"):
+            feature = exp.get("feature")
+            if (feature.get("id") if isinstance(feature, dict) else feature) == flag_id:
+                return exp
+        return None
+
+    def results(self, env_key, exp_id):
+        """Ask Flagsmith to recompute (allowed every 5 min), then read the latest results."""
+        requests.post(f"{self.api}/environments/{env_key}/experiments/{exp_id}/results/refresh/",
+                      headers=self.headers, timeout=10)            # may be refused if too soon: fine
+        data = requests.get(f"{self.api}/environments/{env_key}/experiments/{exp_id}/results/",
+                            headers=self.headers, timeout=10).json()
+        return data.get("results")
+
+    def complete_experiment(self, env_key, exp_id):
+        return self.post(f"/environments/{env_key}/experiments/{exp_id}/complete/", {})
+
+    def delete_flag(self, project_id, flag_id):
+        response = requests.delete(f"{self.api}/projects/{project_id}/features/{flag_id}/",
+                                   headers=self.headers, timeout=10)
+        if not response.ok:
+            raise SystemExit(f"❌ Flagsmith refused to delete the flag ({response.status_code}): {response.text[:300]}")
+
+    def find_flag(self, project_id, env_id, name):
+        for flag in self.flags(project_id, env_id):
+            if flag["name"] == name:
+                return flag
+        raise SystemExit(f"❌ No flag called '{name}' in this project.")
