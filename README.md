@@ -2,7 +2,9 @@
 
 **Your terminal assistant for Flagsmith A/B tests.** It sets them up, explains the results, cleans up afterwards, and catches the silent mistakes that waste your time.
 
-Built for the [Flagsmith Experimentation Hackathon](https://www.wemakedevs.org/hackathons/flagsmith), **Track 02: AI Agents and Feature Flags**.
+Built for the [Flagsmith Experimentation Hackathon](https://www.wemakedevs.org/hackathons/flagsmith):
+- **Track 02: AI Agents and Feature Flags**: an AI agent that sets up, reads and cleans up Flagsmith experiments, with a human approving every step.
+- **Track 03: Build on Open Source Flagsmith**: built and tested entirely on self-hosted open-source Flagsmith (Docker Compose), and it works against any Flagsmith instance.
 
 ```
 flagbuddy doctor       🩺  find hidden Flagsmith problems in your code and setup
